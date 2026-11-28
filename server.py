@@ -303,7 +303,7 @@ def search_reference(query: str) -> str:
                     "action": "query",
                     "list": "search",
                     "srsearch": cleaned,
-                    "srlimit": 3,
+                    "srlimit": 5,
                     "format": "json",
                 },
             )
@@ -312,7 +312,45 @@ def search_reference(query: str) -> str:
             if not hits:
                 return f"No external reference summary found for '{cleaned}'."
 
-            top_title = hits[0]["title"]
+            query_tokens = [t for t in _tokenize(cleaned) if len(t) > 2]
+            lang_words = {"python", "java", "javascript", "typescript", "rust", "golang", "cpp"}
+            non_lang = [t for t in query_tokens if t not in lang_words]
+
+            # If a programming language word skewed Wikipedia toward an unrelated page (e.g. Monty Python),
+            # re-query with "<concept> programming" so we match CS concepts like "Object composition".
+            if non_lang and any(t in lang_words for t in query_tokens):
+                prog_res = client.get(
+                    api_url,
+                    params={
+                        "action": "query",
+                        "list": "search",
+                        "srsearch": f"{' '.join(non_lang)} programming",
+                        "srlimit": 5,
+                        "format": "json",
+                    },
+                )
+                if prog_res.status_code == 200:
+                    prog_hits = prog_res.json().get("query", {}).get("search", [])
+                    if prog_hits:
+                        hits = prog_hits
+                        query_tokens = non_lang + ["programming"]
+
+            def _hit_score(hit: dict) -> float:
+                title_l = hit.get("title", "").lower()
+                snippet_l = re.sub(r"<[^>]+>", "", hit.get("snippet", "")).lower()
+                score = 0.0
+                for tok in query_tokens:
+                    if tok in title_l:
+                        score += 4.0
+                    if tok in snippet_l:
+                        score += 1.5
+                if "programming" in snippet_l or "software" in snippet_l or "computer" in snippet_l:
+                    if any(t in query_tokens for t in ("python", "code", "programming", "object", "class", "function")):
+                        score += 3.0
+                return score
+
+            best_hit = max(hits, key=_hit_score)
+            top_title = best_hit["title"]
             extract_res = client.get(
                 api_url,
                 params={

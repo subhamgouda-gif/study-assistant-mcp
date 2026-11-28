@@ -372,8 +372,8 @@ def _get_gemini_settings() -> tuple[Any | None, str]:
     client = genai.Client(
         api_key=api_key,
         http_options=types.HttpOptions(
-            timeout=20000,
-            retry_options=types.HttpRetryOptions(attempts=2, initial_delay=0.5),
+            timeout=15000,
+            retry_options=types.HttpRetryOptions(attempts=1),
         ),
     )
     return client, model
