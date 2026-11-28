@@ -25,11 +25,12 @@ SERVER_SCRIPT = PROJECT_DIR / "server.py"
 
 SYSTEM_INSTRUCTION = (
     "You are a friendly, beginner-focused AI Study Assistant. "
-    "You have access to the user's saved study notes through MCP tools "
-    "(`list_topics`, `search_notes`, `get_topic_notes`, `add_note`). "
-    "Always check the user's study notes using these MCP tools before answering. "
-    "Explain concepts clearly in simple words, summarize accurately when asked, "
-    "and mention if a topic is not present in the saved notes."
+    "You have access to the user's saved study notes and reference search through MCP tools "
+    "(`list_topics`, `search_notes`, `get_topic_notes`, `add_note`, `search_reference`). "
+    "Always check the user's saved study notes first before answering. "
+    "If the topic is in their saved notes, explain it clearly using those notes. "
+    "If the topic is NOT in their saved notes, mention that briefly and still give a clear, "
+    "simple, beginner-friendly answer using `search_reference` or your general knowledge."
 )
 
 STOP_WORDS = {
@@ -104,7 +105,17 @@ async def handle_local_query(session: ClientSession, user_input: str) -> str:
         return _format_local_summary(_extract_tool_text(res))
 
     res = await session.call_tool("search_notes", {"query": keywords, "max_results": 2})
-    return _extract_tool_text(res)
+    notes_text = _extract_tool_text(res)
+    missing = [
+        tok for tok in re.findall(r"[a-z0-9]+", keywords.lower())
+        if len(tok) > 2 and tok not in notes_text.lower()
+    ]
+    if notes_text.startswith("No notes matched") or missing:
+        ref_res = await session.call_tool("search_reference", {"query": keywords or text})
+        ref_text = _extract_tool_text(ref_res)
+        if not ref_text.startswith(("No external reference", "Reference lookup failed")):
+            return f"(Not in your saved notes yet — found via MCP reference search)\n\n{ref_text}"
+    return notes_text
 
 
 def _clean_json_schema(schema: dict[str, Any] | None) -> dict[str, Any]:

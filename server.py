@@ -12,6 +12,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+import httpx
 from mcp.server.fastmcp import FastMCP
 
 DEFAULT_NOTES_DIR = Path(__file__).resolve().parent / "notes"
@@ -278,6 +279,63 @@ def add_note(topic: str, content: str, filename: str = "study_notes.txt") -> str
     new_block = f"{separator}# {clean_topic}\n{clean_content}\n"
     target_file.write_text(existing + new_block, encoding="utf-8")
     return f"Saved note '{clean_topic}' to {safe_name}."
+
+
+@mcp.tool()
+def search_reference(query: str) -> str:
+    """
+    Search general reference knowledge (Wikipedia) when a topic is not in the user's saved study notes.
+
+    Args:
+        query: Topic or question to look up (e.g. "composition in python", "photosynthesis").
+    """
+    cleaned = query.strip()
+    if not cleaned:
+        return "Please provide a non-empty search query."
+
+    headers = {"User-Agent": "StudyAssistantMCP/1.0 (https://github.com/subhamgouda-gif/study-assistant-mcp)"}
+    api_url = "https://en.wikipedia.org/w/api.php"
+    try:
+        with httpx.Client(timeout=8.0, headers=headers) as client:
+            search_res = client.get(
+                api_url,
+                params={
+                    "action": "query",
+                    "list": "search",
+                    "srsearch": cleaned,
+                    "srlimit": 3,
+                    "format": "json",
+                },
+            )
+            search_res.raise_for_status()
+            hits = search_res.json().get("query", {}).get("search", [])
+            if not hits:
+                return f"No external reference summary found for '{cleaned}'."
+
+            top_title = hits[0]["title"]
+            extract_res = client.get(
+                api_url,
+                params={
+                    "action": "query",
+                    "prop": "extracts",
+                    "exintro": 1,
+                    "explaintext": 1,
+                    "titles": top_title,
+                    "format": "json",
+                },
+            )
+            extract_res.raise_for_status()
+            pages = extract_res.json().get("query", {}).get("pages", {})
+            page = next(iter(pages.values()), {})
+            extract = (page.get("extract") or "").strip()
+            if not extract:
+                snippet = re.sub(r"<[^>]+>", "", hits[0].get("snippet", "")).strip()
+                extract = snippet or "Summary unavailable."
+
+            page_url = f"https://en.wikipedia.org/wiki/{top_title.replace(' ', '_')}"
+            return f"## {top_title}\n(Source: Wikipedia — {page_url})\n\n{extract}"
+    except Exception as exc:
+        return f"Reference lookup failed for '{cleaned}': {exc}"
 
 
 @mcp.resource("notes://topics")

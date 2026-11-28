@@ -240,8 +240,8 @@ HTML_PAGE = """<!DOCTYPE html>
             <option value="summarize">Summarize Topic</option>
             <option value="search">Search Notes</option>
           </select>
-          <label for="questionInput">Question or Topic</label>
-          <input id="questionInput" placeholder="e.g. What is MCP? or Explain Async and Await" required />
+          <label for="questionInput">Ask or Search Anything</label>
+          <input id="questionInput" placeholder="e.g. What is composition in Python? or What is MCP?" required />
           <div class="controls">
             <button class="btn" id="askBtn" type="submit">Ask Assistant</button>
             <button class="btn btn-secondary" type="button" onclick="quickAsk('ask', 'What is MCP?')">Try: What is MCP?</button>
@@ -388,30 +388,75 @@ def _friendly_gemini_error(exc: Exception) -> str:
     return f"Gemini unavailable ({type(exc).__name__}). Showing matching study notes via MCP instead:"
 
 
+_FALLBACK_MODELS_CACHE: list[str] | None = None
+
+
+def _get_candidate_models(gemini_client: Any, primary_model: str) -> list[str]:
+    """Return the primary model followed by any available fallback flash/gemini models."""
+    global _FALLBACK_MODELS_CACHE
+    candidates = [primary_model]
+    if _FALLBACK_MODELS_CACHE is None:
+        discovered: list[str] = []
+        try:
+            for m in gemini_client.models.list():
+                name = (getattr(m, "name", "") or "").removeprefix("models/")
+                actions = getattr(m, "supported_actions", None) or []
+                if not name or name == primary_model:
+                    continue
+                if actions and "generateContent" not in actions:
+                    continue
+                if "flash" in name or "gemini" in name:
+                    discovered.append(name)
+        except Exception:
+            discovered = []
+        discovered.sort(key=lambda n: (0 if "flash" in n else 1, n), reverse=False)
+        _FALLBACK_MODELS_CACHE = discovered[:4]
+
+    for m in _FALLBACK_MODELS_CACHE:
+        if m not in candidates:
+            candidates.append(m)
+    return candidates
+
+
 def _execute_local_mcp_tool(mode: str, query: str) -> tuple[str, list[str]]:
-    """Run the matching MCP tool directly in-process for Local Notes Mode."""
+    """Run matching MCP tools (saved notes first, then general reference lookup)."""
     keywords = assistant._extract_keywords(query)
+    search_term = keywords or query
+
     if mode == "summarize":
-        raw = server.get_topic_notes(keywords or query)
-        return assistant._format_local_summary(raw), [f"get_topic_notes({keywords or query!r})"]
+        raw = server.get_topic_notes(search_term)
+        tools = [f"get_topic_notes({search_term!r})"]
+        if raw.startswith("Topic ") and "was not found" in raw:
+            ref = server.search_reference(search_term)
+            tools.append(f"search_reference({search_term!r})")
+            return assistant._format_local_summary(ref), tools
+        return assistant._format_local_summary(raw), tools
+
     if mode == "explain":
-        raw = server.get_topic_notes(keywords or query)
-        return raw, [f"get_topic_notes({keywords or query!r})"]
-    if mode == "search":
-        raw = server.search_notes(query)
-        return raw, [f"search_notes({query!r})"]
-    raw = server.search_notes(keywords or query, max_results=2)
+        raw = server.get_topic_notes(search_term)
+        tools = [f"get_topic_notes({search_term!r})"]
+        missing = [t for t in server._tokenize(keywords) if len(t) > 2 and t not in raw.lower()]
+        if (raw.startswith("Topic ") and "was not found" in raw) or missing:
+            ref = server.search_reference(search_term)
+            tools.append(f"search_reference({search_term!r})")
+            return f"(Not in your saved notes yet — looked up via MCP reference search)\n\n{ref}", tools
+        return raw, tools
+
+    raw = server.search_notes(search_term if mode == "ask" else query, max_results=2)
+    tools = [f"search_notes({(search_term if mode == 'ask' else query)!r})"]
     missing = [
         tok for tok in server._tokenize(keywords)
         if len(tok) > 2 and tok not in raw.lower()
     ]
-    if missing and not raw.startswith("No notes matched"):
-        raw = (
-            f"Note: '{', '.join(missing)}' was not found in your saved study notes. "
-            f"You can add it using 'Add Study Note' on the left.\n\n"
-            f"Closest related notes:\n\n{raw}"
-        )
-    return raw, [f"search_notes({keywords or query!r})"]
+    if raw.startswith("No notes matched") or missing:
+        ref = server.search_reference(search_term)
+        tools.append(f"search_reference({search_term!r})")
+        if not ref.startswith(("No external reference", "Reference lookup failed")):
+            return (
+                f"(Not in your saved study notes yet — found via MCP reference search)\n\n{ref}",
+                tools,
+            )
+    return raw, tools
 
 
 def _run_gemini_with_mcp_tools(
@@ -435,6 +480,9 @@ def _run_gemini_with_mcp_tools(
         "add_note": lambda args: server.add_note(
             topic=str(args.get("topic", "")),
             content=str(args.get("content", "")),
+        ),
+        "search_reference": lambda args: server.search_reference(
+            query=str(args.get("query", query)),
         ),
     }
 
@@ -465,6 +513,15 @@ def _run_gemini_with_mcp_tools(
                 "required": ["topic"],
             },
         ),
+        types.FunctionDeclaration(
+            name="search_reference",
+            description="Search Wikipedia reference summaries when a topic is not in the saved study notes.",
+            parameters_json_schema={
+                "type": "object",
+                "properties": {"query": {"type": "string"}},
+                "required": ["query"],
+            },
+        ),
     ]
 
     if mode == "explain":
@@ -472,7 +529,7 @@ def _run_gemini_with_mcp_tools(
     elif mode == "summarize":
         prompt_text = server.summarize_topic(query)
     elif mode == "search":
-        prompt_text = f"Search my study notes for '{query}' and list what matches."
+        prompt_text = f"Search my study notes (and reference if needed) for '{query}'."
     else:
         prompt_text = query
 
@@ -486,34 +543,53 @@ def _run_gemini_with_mcp_tools(
         thinking_config=types.ThinkingConfig(thinking_level=types.ThinkingLevel.LOW),
     )
 
-    tools_used: list[str] = []
-    for _ in range(5):
-        response = gemini_client.models.generate_content(
-            model=model,
-            contents=contents,
-            config=config,
-        )
-        if not response.function_calls:
-            return (response.text or "").strip() or "No answer generated.", tools_used
+    candidates = _get_candidate_models(gemini_client, model)
+    last_exc: Exception | None = None
+    active_model = model
 
-        if response.candidates and response.candidates[0].content:
-            contents.append(response.candidates[0].content)
-
-        parts = []
-        for fc in response.function_calls:
-            args = dict(fc.args) if fc.args else {}
-            tools_used.append(f"{fc.name}({args})")
-            fn = tool_map.get(fc.name)
-            result_text = fn(args) if fn else f"Unknown tool: {fc.name}"
-            parts.append(
-                types.Part.from_function_response(
-                    name=fc.name,
-                    response={"result": result_text},
+    for candidate in candidates[:3]:
+        active_model = candidate
+        try:
+            tools_used: list[str] = []
+            turn_contents = list(contents)
+            for _ in range(5):
+                response = gemini_client.models.generate_content(
+                    model=active_model,
+                    contents=turn_contents,
+                    config=config,
                 )
-            )
-        contents.append(types.Content(role="user", parts=parts))
+                if not response.function_calls:
+                    return (response.text or "").strip() or "No answer generated.", tools_used
 
-    return "Reached maximum tool steps.", tools_used
+                if response.candidates and response.candidates[0].content:
+                    turn_contents.append(response.candidates[0].content)
+
+                parts = []
+                for fc in response.function_calls:
+                    args = dict(fc.args) if fc.args else {}
+                    tools_used.append(f"{fc.name}({args})")
+                    fn = tool_map.get(fc.name)
+                    result_text = fn(args) if fn else f"Unknown tool: {fc.name}"
+                    parts.append(
+                        types.Part.from_function_response(
+                            name=fc.name,
+                            response={"result": result_text},
+                        )
+                    )
+                turn_contents.append(types.Content(role="user", parts=parts))
+
+            return "Reached maximum tool steps.", tools_used
+        except Exception as exc:
+            last_exc = exc
+            err_str = str(exc)
+            if any(code in err_str for code in ("503", "404", "429", "DEADLINE_EXCEEDED")):
+                print(f"[Gemini model fallback] {active_model} failed: {exc}", flush=True)
+                continue
+            raise
+
+    if last_exc is not None:
+        raise last_exc
+    return "No Gemini model succeeded.", []
 
 
 async def homepage(request: Request) -> HTMLResponse:

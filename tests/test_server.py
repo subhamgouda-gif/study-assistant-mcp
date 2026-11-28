@@ -165,3 +165,25 @@ def test_web_app_endpoints(temp_notes: Path) -> None:
         )
         assert mcp_res.status_code == 200
         assert "study-assistant" in mcp_res.text
+
+
+def test_search_reference_and_general_topic_fallback(
+    temp_notes: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import web_app
+
+    monkeypatch.setattr(
+        server,
+        "search_reference",
+        lambda query: (
+            "## Object composition\n"
+            "(Source: Wikipedia — https://en.wikipedia.org/wiki/Object_composition)\n\n"
+            "In OOP, composition combines simple objects to build complex ones."
+        ),
+    )
+
+    answer, tools_used = web_app._execute_local_mcp_tool(
+        "ask", "what is composition in python"
+    )
+    assert "composition combines simple objects" in answer
+    assert any(t.startswith("search_reference(") for t in tools_used)
