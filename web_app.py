@@ -367,7 +367,7 @@ def _get_gemini_settings() -> tuple[Any | None, str]:
         return None, ""
     from google import genai
 
-    model = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash").strip()
+    model = os.environ.get("GEMINI_MODEL", "gemini-3.8-flash").strip()
     return genai.Client(api_key=api_key), model
 
 
@@ -529,9 +529,13 @@ async def api_ask(request: Request) -> JSONResponse:
 
     gemini_client, model = _get_gemini_settings()
     if gemini_client:
-        answer, tools_used = await asyncio.to_thread(
-            _run_gemini_with_mcp_tools, gemini_client, model, mode, query
-        )
+        try:
+            answer, tools_used = await asyncio.to_thread(
+                _run_gemini_with_mcp_tools, gemini_client, model, mode, query
+            )
+        except Exception as exc:
+            answer, tools_used = _execute_local_mcp_tool(mode, query)
+            answer = f"(Gemini API fallback: {exc})\n\n{answer}"
     else:
         answer, tools_used = _execute_local_mcp_tool(mode, query)
 

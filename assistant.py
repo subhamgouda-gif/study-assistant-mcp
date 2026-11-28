@@ -221,7 +221,7 @@ def _get_gemini_client(force_local: bool) -> tuple[Any | None, str]:
 
     from google import genai
 
-    model = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash").strip()
+    model = os.environ.get("GEMINI_MODEL", "gemini-3.8-flash").strip()
     return genai.Client(api_key=api_key), model
 
 
