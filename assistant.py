@@ -175,6 +175,7 @@ async def handle_gemini_query(
         system_instruction=SYSTEM_INSTRUCTION,
         tools=gemini_tools,
         temperature=0.3,
+        thinking_config=types.ThinkingConfig(thinking_level=types.ThinkingLevel.LOW),
     )
 
     for _ in range(6):

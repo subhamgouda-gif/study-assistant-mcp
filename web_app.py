@@ -372,7 +372,7 @@ def _get_gemini_settings() -> tuple[Any | None, str]:
     client = genai.Client(
         api_key=api_key,
         http_options=types.HttpOptions(
-            timeout=15000,
+            timeout=25000,
             retry_options=types.HttpRetryOptions(attempts=1),
         ),
     )
@@ -464,6 +464,7 @@ def _run_gemini_with_mcp_tools(
         system_instruction=assistant.SYSTEM_INSTRUCTION,
         tools=[types.Tool(function_declarations=declarations)],
         temperature=0.3,
+        thinking_config=types.ThinkingConfig(thinking_level=types.ThinkingLevel.LOW),
     )
 
     tools_used: list[str] = []
