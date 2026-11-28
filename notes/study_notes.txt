@@ -1,0 +1,61 @@
+# Model Context Protocol (MCP)
+MCP (Model Context Protocol) is an open standard introduced to connect AI applications (like Gemini, Claude, or Cursor) to external tools, files, and data sources in a consistent way.
+
+Think of MCP like a USB-C port for AI: instead of writing custom glue code for every app and every data source, you build one MCP server for your data, and any MCP-compatible AI client can talk to it.
+
+Key parts of MCP:
+- Host: The AI application the user interacts with (for example, Cursor, Claude Desktop, or a custom Python CLI assistant).
+- MCP Client: The connector inside the host that maintains a 1-to-1 connection with an MCP server.
+- MCP Server: A lightweight program that exposes capabilities to the AI:
+  1. Tools: Actions the AI can call (like searching notes or querying a database).
+  2. Resources: Read-only data the AI can inspect (like a file or list of topics).
+  3. Prompts: Reusable prompt templates for common workflows (like summarizing a topic).
+
+Under the hood, local MCP servers usually communicate over standard input/output (stdio) using JSON-RPC 2.0 messages.
+
+# FastMCP
+FastMCP is a beginner-friendly Python framework included in the official `mcp` Python SDK (`from mcp.server.fastmcp import FastMCP`).
+
+Why developers use FastMCP:
+- Minimal boilerplate: You decorate ordinary Python functions with `@mcp.tool()`, `@mcp.resource()`, or `@mcp.prompt()`.
+- Automatic schemas: FastMCP reads your Python type hints and docstrings to automatically tell the AI what arguments each tool expects and what it does.
+- Built-in transports: Supports `stdio` (great for local tools and Cursor/Claude Desktop) and HTTP/SSE transports.
+
+# AI Tool Calling (Function Calling)
+Tool calling lets a Large Language Model (LLM) such as Gemini or Claude interact with external systems instead of guessing from memory.
+
+How a tool call works step by step:
+1. The user asks a question (e.g., "What is MCP?").
+2. The AI receives the question plus a list of available tools from the MCP server.
+3. The AI decides it needs information from the user's notes and emits a tool call like `search_notes(query="MCP")`.
+4. The MCP client executes that tool on the MCP server and sends the returned notes back to the AI.
+5. The AI reads the returned notes and writes a grounded, accurate answer for the user.
+
+# Async and Await in Python
+`async` and `await` are Python keywords used for asynchronous programming, which lets a program pause while waiting for slow I/O (like reading from a network socket or waiting for an MCP server subprocess) without freezing.
+
+Simple analogy:
+- Synchronous code is like standing in line at a coffee shop and staring at the barista until your drink is ready before doing anything else.
+- Asynchronous (`async`/`await`) code is like getting a buzzer after ordering, sitting down to read, and coming back only when the buzzer rings.
+
+Key rules in Python:
+- `async def my_func():` defines a coroutine function.
+- `await other_coro()` pauses `my_func` until `other_coro()` finishes.
+- `asyncio.run(main())` starts the event loop from normal synchronous Python code.
+
+# Python Decorators
+A decorator in Python is a clean syntax (`@decorator_name`) placed above a function to wrap or register it with extra behavior without modifying its core code.
+
+In FastMCP, `@mcp.tool()` registers your Python function with the MCP server so AI assistants can discover and call it.
+
+Example:
+```python
+@mcp.tool()
+def search_notes(query: str) -> str:
+    return "Matching notes..."
+```
+
+# JSON-RPC 2.0
+JSON-RPC 2.0 is a lightweight remote procedure call (RPC) protocol encoded in JSON. Instead of complicated HTTP REST endpoints, it uses simple JSON objects for requests (with `method`, `params`, and `id`) and responses (with `result` or `error`).
+
+MCP uses JSON-RPC 2.0 over `stdio` so an AI client can send a message like "call tool `search_notes` with query `MCP`" and receive the structured result cleanly.

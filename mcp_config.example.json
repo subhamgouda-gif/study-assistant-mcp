@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "study-assistant": {
+      "command": "python",
+      "args": ["server.py"],
+      "env": {
+        "STUDY_NOTES_DIR": "./notes"
+      }
+    }
+  }
+}

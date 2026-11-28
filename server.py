@@ -1,0 +1,318 @@
+"""
+MCP Server for the AI Study Assistant.
+
+Exposes local study notes (plain .txt and .md files) to any MCP-compatible AI
+client (Gemini CLI assistant, Cursor, Claude Desktop, etc.) using FastMCP.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+from mcp.server.fastmcp import FastMCP
+
+DEFAULT_NOTES_DIR = Path(__file__).resolve().parent / "notes"
+
+mcp = FastMCP("study-assistant")
+
+
+@dataclass
+class NoteSection:
+    """Represents a single topic section parsed from a study notes file."""
+
+    title: str
+    content: str
+    source_file: str
+    line_start: int
+
+
+def get_notes_dir() -> Path:
+    """Return the configured directory containing study note files."""
+    env_dir = os.environ.get("STUDY_NOTES_DIR")
+    return Path(env_dir).expanduser().resolve() if env_dir else DEFAULT_NOTES_DIR
+
+
+def _tokenize(text: str) -> list[str]:
+    """Split text into lowercase alphanumeric tokens for simple keyword search."""
+    return re.findall(r"[a-z0-9]+", text.lower())
+
+
+def load_note_sections(notes_dir: Path | None = None) -> list[NoteSection]:
+    """Load and split all .txt and .md note files into topic sections."""
+    target_dir = notes_dir or get_notes_dir()
+    if not target_dir.exists():
+        return []
+
+    note_files = sorted(
+        p for p in target_dir.iterdir()
+        if p.is_file() and p.suffix.lower() in {".txt", ".md"}
+    )
+
+    sections: list[NoteSection] = []
+    for file_path in note_files:
+        text = file_path.read_text(encoding="utf-8")
+        lines = text.splitlines()
+
+        current_title: str | None = None
+        current_lines: list[str] = []
+        current_start = 1
+        in_code_block = False
+
+        for idx, line in enumerate(lines, start=1):
+            stripped = line.lstrip()
+            if stripped.startswith("```"):
+                in_code_block = not in_code_block
+
+            heading_match = (
+                None if in_code_block else re.match(r"^#{1,3}\s+(.+?)\s*$", stripped)
+            )
+            if heading_match:
+                if current_title is not None:
+                    sections.append(
+                        NoteSection(
+                            title=current_title,
+                            content="\n".join(current_lines).strip(),
+                            source_file=file_path.name,
+                            line_start=current_start,
+                        )
+                    )
+                current_title = heading_match.group(1).strip()
+                current_lines = []
+                current_start = idx
+            else:
+                current_lines.append(line)
+
+        if current_title is not None:
+            sections.append(
+                NoteSection(
+                    title=current_title,
+                    content="\n".join(current_lines).strip(),
+                    source_file=file_path.name,
+                    line_start=current_start,
+                )
+            )
+        elif text.strip():
+            # Fallback if a plain text file has no markdown headings.
+            sections.append(
+                NoteSection(
+                    title=file_path.stem.replace("_", " ").title(),
+                    content=text.strip(),
+                    source_file=file_path.name,
+                    line_start=1,
+                )
+            )
+
+    return sections
+
+
+def _score_section(section: NoteSection, query: str) -> float:
+    """Score how well a note section matches a user search query."""
+    query_lower = query.strip().lower()
+    if not query_lower:
+        return 0.0
+
+    title_lower = section.title.lower()
+    content_lower = section.content.lower()
+    query_tokens = _tokenize(query_lower)
+
+    score = 0.0
+    if query_lower in title_lower:
+        score += 10.0
+    if query_lower in content_lower:
+        score += 4.0
+
+    title_tokens = set(_tokenize(title_lower))
+    content_tokens = _tokenize(content_lower)
+
+    for token in query_tokens:
+        if len(token) <= 1:
+            continue
+        if token in title_tokens:
+            score += 4.0
+        elif token in title_lower:
+            score += 2.5
+
+        content_hits = sum(1 for t in content_tokens if t == token)
+        if content_hits:
+            score += min(content_hits, 5) * 1.0
+
+    return score
+
+
+@mcp.tool()
+def list_topics() -> str:
+    """List all study topics available in the user's saved study notes."""
+    sections = load_note_sections()
+    if not sections:
+        return (
+            f"No study notes found in '{get_notes_dir()}'. "
+            "Add a .txt or .md file to start studying."
+        )
+
+    lines = ["Available study topics:"]
+    for i, sec in enumerate(sections, start=1):
+        lines.append(f"{i}. {sec.title} (from {sec.source_file})")
+    return "\n".join(lines)
+
+
+@mcp.tool()
+def search_notes(query: str, max_results: int = 3) -> str:
+    """
+    Search study notes by topic or keyword and return the most relevant sections.
+
+    Args:
+        query: The topic, concept, or keywords to search for (e.g. "MCP", "async await").
+        max_results: Maximum number of matching sections to return (1 to 10).
+    """
+    cleaned_query = query.strip()
+    if not cleaned_query:
+        return "Please provide a non-empty search query."
+
+    limit = max(1, min(max_results, 10))
+    sections = load_note_sections()
+    if not sections:
+        return f"No study notes found in '{get_notes_dir()}'."
+
+    scored = [
+        (score, sec)
+        for sec in sections
+        if (score := _score_section(sec, cleaned_query)) > 0
+    ]
+    scored.sort(key=lambda item: item[0], reverse=True)
+
+    if not scored:
+        available = ", ".join(sec.title for sec in sections)
+        return (
+            f"No notes matched '{cleaned_query}'. "
+            f"Available topics: {available}"
+        )
+
+    results = []
+    for score, sec in scored[:limit]:
+        results.append(
+            f"## {sec.title}\n"
+            f"(Source: {sec.source_file}, line {sec.line_start}, relevance: {score:.1f})\n\n"
+            f"{sec.content}"
+        )
+    return "\n\n---\n\n".join(results)
+
+
+@mcp.tool()
+def get_topic_notes(topic: str) -> str:
+    """
+    Retrieve the complete study notes for a specific topic.
+
+    Useful when summarizing a selected topic or explaining a concept in detail.
+
+    Args:
+        topic: Exact or partial name of the topic (e.g. "FastMCP", "Decorators").
+    """
+    cleaned_topic = topic.strip()
+    if not cleaned_topic:
+        return "Please provide a topic name."
+
+    sections = load_note_sections()
+    if not sections:
+        return f"No study notes found in '{get_notes_dir()}'."
+
+    topic_lower = cleaned_topic.lower()
+
+    # 1. Exact title match
+    for sec in sections:
+        if sec.title.lower() == topic_lower:
+            return f"# {sec.title}\n(Source: {sec.source_file})\n\n{sec.content}"
+
+    # 2. Substring title match
+    for sec in sections:
+        if topic_lower in sec.title.lower():
+            return f"# {sec.title}\n(Source: {sec.source_file})\n\n{sec.content}"
+
+    # 3. Fallback to best keyword score
+    scored = sorted(
+        ((_score_section(sec, cleaned_topic), sec) for sec in sections),
+        key=lambda item: item[0],
+        reverse=True,
+    )
+    if scored and scored[0][0] > 0:
+        best = scored[0][1]
+        return f"# {best.title}\n(Source: {best.source_file})\n\n{best.content}"
+
+    available = ", ".join(sec.title for sec in sections)
+    return f"Topic '{cleaned_topic}' was not found. Available topics: {available}"
+
+
+@mcp.tool()
+def add_note(topic: str, content: str, filename: str = "study_notes.txt") -> str:
+    """
+    Save a new study topic section into a note file in the notes directory.
+
+    Args:
+        topic: Heading/title for the new study note.
+        content: Body text of the study note.
+        filename: Target .txt or .md filename inside the notes directory.
+    """
+    clean_topic = topic.strip()
+    clean_content = content.strip()
+    if not clean_topic or not clean_content:
+        return "Both 'topic' and 'content' must be non-empty."
+
+    safe_name = Path(filename.strip() or "study_notes.txt").name
+    if Path(safe_name).suffix.lower() not in {".txt", ".md"}:
+        safe_name = f"{safe_name}.txt"
+
+    notes_dir = get_notes_dir()
+    notes_dir.mkdir(parents=True, exist_ok=True)
+    target_file = (notes_dir / safe_name).resolve()
+
+    if target_file.parent != notes_dir.resolve():
+        return "Invalid filename."
+
+    existing = target_file.read_text(encoding="utf-8") if target_file.exists() else ""
+    separator = "\n\n" if existing and not existing.endswith("\n\n") else ""
+    if existing and existing.endswith("\n") and not existing.endswith("\n\n"):
+        separator = "\n"
+
+    new_block = f"{separator}# {clean_topic}\n{clean_content}\n"
+    target_file.write_text(existing + new_block, encoding="utf-8")
+    return f"Saved note '{clean_topic}' to {safe_name}."
+
+
+@mcp.resource("notes://topics")
+def topics_resource() -> str:
+    """Expose the list of study topics as an MCP resource."""
+    return list_topics()
+
+
+@mcp.resource("notes://all")
+def all_notes_resource() -> str:
+    """Expose all study notes combined as an MCP resource."""
+    sections = load_note_sections()
+    if not sections:
+        return "No study notes available."
+    return "\n\n".join(f"# {sec.title}\n{sec.content}" for sec in sections)
+
+
+@mcp.prompt()
+def explain_simply(topic: str) -> str:
+    """Prompt template to explain a difficult study topic in simple words."""
+    return (
+        f"Use the study notes MCP tools (`get_topic_notes` or `search_notes`) to look up "
+        f"'{topic}'. Then explain it in simple, beginner-friendly language with a relatable "
+        f"real-world analogy, staying faithful to the saved notes."
+    )
+
+
+@mcp.prompt()
+def summarize_topic(topic: str) -> str:
+    """Prompt template to summarize a selected study topic."""
+    return (
+        f"Use `get_topic_notes` to read the notes for '{topic}', and summarize the topic "
+        f"into 3-5 clear bullet points plus one key takeaway."
+    )
+
+
+if __name__ == "__main__":
+    mcp.run(transport="stdio")
