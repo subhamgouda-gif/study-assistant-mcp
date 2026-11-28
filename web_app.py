@@ -513,6 +513,7 @@ HTML_PAGE = """<!DOCTYPE html>
       overflow: hidden;
       border: 1px solid var(--border);
       background: rgba(10, 15, 31, 0.88);
+      cursor: pointer;
       transition: transform 0.14s, border-color 0.14s;
     }
     .course-card:hover { transform: translateY(-2px); border-color: var(--accent); }
@@ -523,7 +524,24 @@ HTML_PAGE = """<!DOCTYPE html>
       overflow: hidden;
       cursor: pointer;
     }
-    .course-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .course-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; transition: transform 0.2s; }
+    .course-card:hover .course-thumb img { transform: scale(1.03); }
+    .play-badge {
+      position: absolute;
+      inset: 0;
+      margin: auto;
+      width: 48px;
+      height: 48px;
+      border-radius: 50%;
+      display: grid;
+      place-items: center;
+      background: rgba(239, 68, 68, 0.92);
+      color: #fff;
+      font-size: 1.1rem;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+      transition: transform 0.15s;
+    }
+    .course-card:hover .play-badge { transform: scale(1.1); }
     .course-dur {
       position: absolute;
       right: 8px;
@@ -704,7 +722,7 @@ HTML_PAGE = """<!DOCTYPE html>
         <section id="tab-youtube" class="tab-pane">
           <div class="player-wrap" id="ytPlayerWrap">
             <div class="player-aspect">
-              <iframe id="ytIframe" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe>
+              <iframe id="ytIframe" allow="autoplay; accelerometer; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
             </div>
             <div class="player-bar">
               <div>
@@ -829,6 +847,10 @@ HTML_PAGE = """<!DOCTYPE html>
       let html = escapeHtml(text);
       html = html.replace(/```([\\s\\S]*?)```/g, (_, code) => `<pre><code>${code.trim()}</code></pre>`);
       html = html.replace(/`([^`]+)`/g, "<code>$1</code>");
+      html = html.replace(
+        /https?:\\/\\/(?:www\\.)?(?:youtube\\.com\\/watch\\?v=|youtu\\.be\\/)([a-zA-Z0-9_-]{11})[^\\s<)]*/g,
+        (_, vid) => `<button class="btn btn-sm" type="button" style="margin:3px 4px;" onclick="playVideoById('${vid}')">▶ Watch Video Now</button>`
+      );
       html = html.replace(/^### (.+)$/gm, "<h4>$1</h4>");
       html = html.replace(/^##? (.+)$/gm, "<h3>$1</h3>");
       html = html.replace(/\\*\\*(.+?)\\*\\*/g, "<strong>$1</strong>");
@@ -837,6 +859,18 @@ HTML_PAGE = """<!DOCTYPE html>
       html = html.replace(/\\n{2,}/g, "</p><p>");
       html = html.replace(/\\n/g, "<br>");
       return `<p>${html}</p>`;
+    }
+
+    function playVideoById(videoId) {
+      const found = currentCourses.find((c) => c.video_id === videoId);
+      playCourse(
+        found || {
+          video_id: videoId,
+          title: "YouTube Study Video (" + videoId + ")",
+          channel: "YouTube",
+          duration: "Video",
+        }
+      );
     }
 
     function switchTab(name, btn) {
@@ -1067,6 +1101,7 @@ HTML_PAGE = """<!DOCTYPE html>
         card.innerHTML = `
           <div class="course-thumb">
             <img src="https://i.ytimg.com/vi/${escapeHtml(c.video_id)}/hqdefault.jpg" alt="${escapeHtml(c.title)}" loading="lazy" />
+            <div class="play-badge">▶</div>
             <span class="course-dur">${escapeHtml(c.duration || "Course")}</span>
           </div>
           <div class="course-body">
@@ -1074,31 +1109,32 @@ HTML_PAGE = """<!DOCTYPE html>
             <div class="course-meta">${escapeHtml(c.channel)} · ${escapeHtml(c.category)}</div>
             <div class="course-desc">${escapeHtml(c.description || "")}</div>
             <div class="course-actions">
-              <button class="btn btn-sm" type="button">▶ Watch</button>
+              <button class="btn btn-sm" type="button">▶ Watch Now</button>
               <button class="mini-btn" type="button">${isSaved ? "★ Saved" : "☆ Save"}</button>
               <button class="mini-btn" type="button">💬 Ask AI</button>
             </div>
           </div>
         `;
-        card.querySelector(".course-thumb").onclick = () => playCourse(c);
+        card.onclick = () => playCourse(c);
         const btns = card.querySelectorAll("button");
-        btns[0].onclick = () => playCourse(c);
-        btns[1].onclick = () => toggleSaveCourse(c.video_id);
-        btns[2].onclick = () => sendPreset("ask", "Explain the key concepts covered in: " + c.title);
+        btns[0].onclick = (e) => { e.stopPropagation(); playCourse(c); };
+        btns[1].onclick = (e) => { e.stopPropagation(); toggleSaveCourse(c.video_id); };
+        btns[2].onclick = (e) => { e.stopPropagation(); sendPreset("ask", "Explain the key concepts covered in: " + c.title); };
         grid.appendChild(card);
       }
     }
 
     function playCourse(course) {
+      switchTab("youtube", document.getElementById("tabBtnYoutube"));
       currentPlayingCourse = course;
       const wrap = document.getElementById("ytPlayerWrap");
       const iframe = document.getElementById("ytIframe");
-      iframe.src = "https://www.youtube.com/embed/" + encodeURIComponent(course.video_id) + "?autoplay=1&rel=0";
+      iframe.src = "https://www.youtube.com/embed/" + encodeURIComponent(course.video_id) + "?autoplay=1&playsinline=1&rel=0&enablejsapi=1";
       document.getElementById("ytPlayingTitle").textContent = course.title;
       document.getElementById("ytPlayingChannel").textContent = `${course.channel} · ${course.duration || ""}`;
       document.getElementById("ytExternalLink").href = "https://www.youtube.com/watch?v=" + encodeURIComponent(course.video_id);
       wrap.classList.add("active");
-      wrap.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      wrap.scrollIntoView({ behavior: "smooth", block: "start" });
     }
 
     function closePlayer() {
