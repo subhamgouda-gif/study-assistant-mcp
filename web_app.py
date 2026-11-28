@@ -1,15 +1,15 @@
 """
-Web Server, Conversational Chatbot UI & Study Hub for the AI Study Assistant (MCP).
+Web Server, Conversational Chatbot UI, YouTube Courses & Study Hub (MCP).
 
 Serves:
-- GET  /               Eye-catching AI Study Assistant chatbot, flashcards & quiz UI
+- GET  /               AI Study Assistant chatbot, YouTube courses player, flashcards & quiz UI
 - GET  /health         Healthcheck endpoint for Railway
 - GET  /api/topics     List all topics parsed from study notes
 - GET  /api/topic      Fetch full text for a single topic
+- GET  /api/courses    Search/filter YouTube study courses (curated + live YouTube search)
 - GET  /api/export     Download all study notes as a Markdown file
 - POST /api/ask        Multi-turn conversational chatbot backed by MCP tools & Gemini
 - POST /api/study-kit  Generate interactive flashcards and quiz questions for any topic
-- POST /api/notes      Save a new study note section
 - /mcp                 Live Streamable HTTP MCP server endpoint (FastMCP)
 """
 
@@ -19,7 +19,6 @@ import asyncio
 import contextlib
 import json
 import os
-import re
 from pathlib import Path
 from typing import Any
 
@@ -50,12 +49,11 @@ HTML_PAGE = """<!DOCTYPE html>
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AI Study Assistant · MCP Chatbot & Study Hub</title>
+  <title>AI Study Assistant · MCP Chatbot & YouTube Courses</title>
   <style>
     :root {
       --bg: #070b16;
-      --bg-2: #0d1428;
-      --panel: rgba(17, 24, 47, 0.84);
+      --panel: rgba(17, 24, 47, 0.85);
       --panel-solid: #11182f;
       --panel-soft: rgba(27, 37, 71, 0.65);
       --border: rgba(124, 152, 255, 0.18);
@@ -87,7 +85,7 @@ HTML_PAGE = """<!DOCTYPE html>
     ::-webkit-scrollbar-track { background: transparent; }
 
     .shell {
-      max-width: 1260px;
+      max-width: 1280px;
       margin: 0 auto;
       padding: 20px 18px 34px;
     }
@@ -107,11 +105,7 @@ HTML_PAGE = """<!DOCTYPE html>
       border: 1px solid var(--border);
       box-shadow: var(--shadow);
     }
-    .brand {
-      display: flex;
-      align-items: center;
-      gap: 14px;
-    }
+    .brand { display: flex; align-items: center; gap: 14px; }
     .logo {
       width: 44px;
       height: 44px;
@@ -130,17 +124,8 @@ HTML_PAGE = """<!DOCTYPE html>
       -webkit-background-clip: text;
       -webkit-text-fill-color: transparent;
     }
-    .brand-sub {
-      font-size: 0.84rem;
-      color: var(--muted);
-      margin-top: 2px;
-    }
-    .top-actions {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 8px;
-    }
+    .brand-sub { font-size: 0.84rem; color: var(--muted); margin-top: 2px; }
+    .top-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
     .pill {
       display: inline-flex;
       align-items: center;
@@ -181,11 +166,11 @@ HTML_PAGE = """<!DOCTYPE html>
     /* Layout */
     .layout {
       display: grid;
-      grid-template-columns: 320px 1fr;
+      grid-template-columns: 315px 1fr;
       gap: 18px;
       align-items: start;
     }
-    @media (max-width: 920px) {
+    @media (max-width: 940px) {
       .layout { grid-template-columns: 1fr; }
     }
     .card {
@@ -202,12 +187,7 @@ HTML_PAGE = """<!DOCTYPE html>
       align-items: center;
       margin-bottom: 10px;
     }
-    .section-head h2 {
-      margin: 0;
-      font-size: 0.96rem;
-      font-weight: 700;
-      letter-spacing: 0.01em;
-    }
+    .section-head h2 { margin: 0; font-size: 0.96rem; font-weight: 700; }
     .count-chip {
       font-size: 0.74rem;
       font-weight: 700;
@@ -217,7 +197,7 @@ HTML_PAGE = """<!DOCTYPE html>
       color: #b7c8ff;
     }
 
-    input, textarea, select {
+    input, select {
       width: 100%;
       background: rgba(9, 13, 27, 0.85);
       color: var(--text);
@@ -229,17 +209,9 @@ HTML_PAGE = """<!DOCTYPE html>
       outline: none;
       transition: border-color 0.15s, box-shadow 0.15s;
     }
-    input:focus, textarea:focus, select:focus {
+    input:focus, select:focus {
       border-color: var(--accent);
       box-shadow: 0 0 0 3px rgba(108, 140, 255, 0.16);
-    }
-    textarea { resize: vertical; min-height: 76px; }
-    label {
-      display: block;
-      font-size: 0.78rem;
-      color: var(--muted);
-      margin: 9px 0 5px;
-      font-weight: 500;
     }
 
     /* Sidebar Topics */
@@ -277,11 +249,35 @@ HTML_PAGE = """<!DOCTYPE html>
       background: rgba(9, 13, 27, 0.7);
       color: var(--muted);
       border-radius: 8px;
-      padding: 4px 7px;
-      font-size: 0.72rem;
+      padding: 4px 8px;
+      font-size: 0.73rem;
       cursor: pointer;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
     }
     .mini-btn:hover { color: #fff; border-color: var(--accent); }
+
+    /* Pomodoro Study Timer */
+    .timer-box {
+      padding: 14px;
+      border-radius: 14px;
+      background: linear-gradient(145deg, rgba(24, 34, 68, 0.7), rgba(11, 16, 34, 0.9));
+      border: 1px solid var(--border);
+      text-align: center;
+    }
+    .timer-display {
+      font-size: 2rem;
+      font-weight: 800;
+      letter-spacing: 0.04em;
+      margin: 6px 0 10px;
+      font-variant-numeric: tabular-nums;
+      background: linear-gradient(90deg, #fff, #93c5fd);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+    .timer-btns { display: flex; gap: 6px; justify-content: center; flex-wrap: wrap; }
 
     /* Buttons */
     .btn {
@@ -297,6 +293,7 @@ HTML_PAGE = """<!DOCTYPE html>
       font-weight: 600;
       cursor: pointer;
       color: #fff;
+      text-decoration: none;
       background: linear-gradient(135deg, var(--accent), #5273f5);
       box-shadow: 0 8px 20px rgba(108, 140, 255, 0.25);
       transition: transform 0.12s, opacity 0.15s;
@@ -310,13 +307,10 @@ HTML_PAGE = """<!DOCTYPE html>
       color: var(--text);
     }
     .btn-ghost:hover { border-color: var(--accent); }
+    .btn-sm { padding: 7px 11px; font-size: 0.8rem; border-radius: 9px; }
 
     /* Main Workspace Tabs */
-    .workspace {
-      display: flex;
-      flex-direction: column;
-      min-height: 640px;
-    }
+    .workspace { display: flex; flex-direction: column; min-height: 650px; }
     .tabs-bar {
       display: flex;
       flex-wrap: wrap;
@@ -329,6 +323,7 @@ HTML_PAGE = """<!DOCTYPE html>
     }
     .tabs {
       display: flex;
+      flex-wrap: wrap;
       gap: 6px;
       background: rgba(9, 13, 27, 0.7);
       padding: 4px;
@@ -339,10 +334,10 @@ HTML_PAGE = """<!DOCTYPE html>
       border: none;
       background: transparent;
       color: var(--muted);
-      padding: 7px 14px;
+      padding: 7px 13px;
       border-radius: 9px;
       font: inherit;
-      font-size: 0.85rem;
+      font-size: 0.84rem;
       font-weight: 600;
       cursor: pointer;
       transition: background 0.15s, color 0.15s;
@@ -361,7 +356,7 @@ HTML_PAGE = """<!DOCTYPE html>
       display: flex;
       flex-direction: column;
       gap: 14px;
-      max-height: 440px;
+      max-height: 450px;
       min-height: 310px;
       overflow-y: auto;
       padding: 6px 4px 12px;
@@ -414,13 +409,7 @@ HTML_PAGE = """<!DOCTYPE html>
       overflow-x: auto;
       font-size: 0.83rem;
     }
-    .meta-row {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
-      margin-top: 6px;
-      align-items: center;
-    }
+    .meta-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; align-items: center; }
     .trace-chip {
       font-size: 0.72rem;
       font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
@@ -439,13 +428,7 @@ HTML_PAGE = """<!DOCTYPE html>
       border: 1px solid rgba(251, 191, 36, 0.28);
     }
 
-    /* Quick Prompt Chips */
-    .quick-chips {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 7px;
-      margin: 10px 0;
-    }
+    .quick-chips { display: flex; flex-wrap: wrap; gap: 7px; margin: 10px 0; }
     .chip {
       border: 1px solid var(--border);
       background: var(--panel-soft);
@@ -456,38 +439,116 @@ HTML_PAGE = """<!DOCTYPE html>
       cursor: pointer;
       transition: border-color 0.15s, background 0.15s;
     }
-    .chip:hover { border-color: var(--accent); background: rgba(108, 140, 255, 0.16); }
-
-    .composer {
-      margin-top: 6px;
-      padding-top: 12px;
-      border-top: 1px solid var(--border);
+    .chip:hover, .chip.active {
+      border-color: var(--accent);
+      background: rgba(108, 140, 255, 0.22);
+      color: #fff;
     }
+
+    .composer { margin-top: 6px; padding-top: 12px; border-top: 1px solid var(--border); }
     .composer-row {
       display: grid;
       grid-template-columns: 155px 1fr auto auto;
       gap: 8px;
       align-items: center;
     }
-    @media (max-width: 680px) {
-      .composer-row { grid-template-columns: 1fr; }
-    }
+    @media (max-width: 680px) { .composer-row { grid-template-columns: 1fr; } }
 
-    /* Flashcards & Quiz */
-    .study-controls {
+    /* YouTube Courses Tab */
+    .yt-toolbar {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    .yt-url-bar {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+    .player-wrap {
+      display: none;
+      margin-bottom: 16px;
+      border-radius: 16px;
+      overflow: hidden;
+      border: 1px solid var(--border-strong);
+      background: #050812;
+    }
+    .player-wrap.active { display: block; }
+    .player-aspect {
+      position: relative;
+      padding-top: 52%;
+      width: 100%;
+    }
+    .player-aspect iframe {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      border: 0;
+    }
+    .player-bar {
       display: flex;
       flex-wrap: wrap;
-      gap: 10px;
+      justify-content: space-between;
       align-items: center;
-      margin-bottom: 16px;
+      gap: 10px;
+      padding: 10px 14px;
+      background: rgba(17, 24, 47, 0.95);
+      border-top: 1px solid var(--border);
     }
-    .flashcard-stage {
+    .courses-grid {
       display: grid;
-      place-items: center;
-      min-height: 250px;
-      perspective: 1000px;
-      margin: 10px 0 14px;
+      grid-template-columns: repeat(auto-fill, minmax(245px, 1fr));
+      gap: 12px;
+      max-height: 470px;
+      overflow-y: auto;
+      padding-right: 4px;
     }
+    .course-card {
+      display: flex;
+      flex-direction: column;
+      border-radius: 14px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      background: rgba(10, 15, 31, 0.88);
+      transition: transform 0.14s, border-color 0.14s;
+    }
+    .course-card:hover { transform: translateY(-2px); border-color: var(--accent); }
+    .course-thumb {
+      position: relative;
+      aspect-ratio: 16 / 9;
+      background: #050811;
+      overflow: hidden;
+      cursor: pointer;
+    }
+    .course-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .course-dur {
+      position: absolute;
+      right: 8px;
+      bottom: 8px;
+      padding: 2px 7px;
+      border-radius: 6px;
+      background: rgba(0, 0, 0, 0.82);
+      font-size: 0.72rem;
+      font-weight: 700;
+    }
+    .course-body {
+      padding: 11px 12px;
+      display: flex;
+      flex-direction: column;
+      flex: 1;
+      gap: 6px;
+    }
+    .course-title { font-size: 0.88rem; font-weight: 700; line-height: 1.35; }
+    .course-meta { font-size: 0.74rem; color: var(--muted); }
+    .course-desc { font-size: 0.77rem; color: #b7c2df; line-height: 1.4; flex: 1; }
+    .course-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 4px; }
+
+    /* Flashcards & Quiz */
+    .study-controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 16px; }
+    .flashcard-stage { display: grid; place-items: center; min-height: 250px; margin: 10px 0 14px; }
     .flashcard {
       width: 100%;
       max-width: 580px;
@@ -506,24 +567,12 @@ HTML_PAGE = """<!DOCTYPE html>
       transition: transform 0.18s ease, border-color 0.18s;
     }
     .flashcard:hover { transform: translateY(-2px); border-color: var(--accent); }
-    .fc-label {
-      font-size: 0.74rem;
-      text-transform: uppercase;
-      letter-spacing: 0.1em;
-      color: var(--accent);
-      font-weight: 700;
-      margin-bottom: 10px;
-    }
+    .fc-label { font-size: 0.74rem; text-transform: uppercase; letter-spacing: 0.1em; color: var(--accent); font-weight: 700; margin-bottom: 10px; }
     .fc-text { font-size: 1.05rem; line-height: 1.55; max-width: 480px; }
     .fc-hint { margin-top: 14px; font-size: 0.76rem; color: var(--muted); }
 
     .quiz-list { display: flex; flex-direction: column; gap: 14px; }
-    .quiz-q {
-      padding: 14px;
-      border-radius: 14px;
-      background: rgba(9, 13, 27, 0.78);
-      border: 1px solid var(--border);
-    }
+    .quiz-q { padding: 14px; border-radius: 14px; background: rgba(9, 13, 27, 0.78); border: 1px solid var(--border); }
     .quiz-q h4 { margin: 0 0 10px; font-size: 0.95rem; }
     .quiz-opts { display: grid; gap: 8px; }
     .quiz-opt {
@@ -541,7 +590,7 @@ HTML_PAGE = """<!DOCTYPE html>
     .quiz-opt.correct { border-color: var(--mint); background: rgba(52, 211, 153, 0.16); color: #d1fae5; }
     .quiz-opt.wrong { border-color: var(--rose); background: rgba(251, 113, 133, 0.16); color: #ffe4e6; }
 
-    /* Modal for viewing full note */
+    /* Modal */
     .modal-backdrop {
       position: fixed;
       inset: 0;
@@ -573,13 +622,13 @@ HTML_PAGE = """<!DOCTYPE html>
         <div class="logo">🧠</div>
         <div>
           <h1>AI Study Assistant</h1>
-          <div class="brand-sub">Conversational MCP Chatbot · Flashcards · Quiz Generator · Universal Search</div>
+          <div class="brand-sub">MCP Chatbot · YouTube Courses · Flashcards · Quiz Hub</div>
         </div>
       </div>
       <div class="top-actions">
         <span class="pill live" id="modeBadge"><span class="dot"></span>Connecting...</span>
         <button class="pill pill-btn" type="button" onclick="copyMcpEndpoint()" id="mcpCopyBtn">⚡ MCP: /mcp</button>
-        <a class="pill pill-btn" href="/api/export" download="study_notes.md">⬇ Export Notes</a>
+        <a class="pill pill-btn" href="/api/export" download="study_notes.md">⬇ Export Knowledge</a>
       </div>
     </header>
 
@@ -587,37 +636,38 @@ HTML_PAGE = """<!DOCTYPE html>
       <!-- Sidebar -->
       <aside class="card">
         <div class="section-head">
-          <h2>📚 Saved Study Topics</h2>
+          <h2>📚 Study Topics</h2>
           <span class="count-chip" id="topicCount">0</span>
         </div>
-        <input id="topicFilter" placeholder="Filter topics..." oninput="renderTopics()" />
+        <input id="topicFilter" placeholder="Filter study topics..." oninput="renderTopics()" />
         <div class="topic-list" id="topicList">
           <div class="brand-sub">Loading topics...</div>
         </div>
 
         <hr style="border: 0; border-top: 1px solid var(--border); margin: 12px 0;" />
         <div class="section-head">
-          <h2>➕ Add Study Note</h2>
+          <h2>⏱ Focus Timer</h2>
+          <span class="count-chip" id="timerMode">Focus</span>
         </div>
-        <form id="noteForm">
-          <label for="noteTopic">Topic Title</label>
-          <input id="noteTopic" placeholder="e.g. Object Composition" required />
-          <label for="noteContent">Note Content</label>
-          <textarea id="noteContent" placeholder="Write simple study notes..." required></textarea>
-          <div style="display:flex; gap:8px; margin-top:10px;">
-            <button class="btn btn-ghost" style="width:100%;" type="submit">Save Note via MCP</button>
+        <div class="timer-box">
+          <div class="timer-display" id="timerDisplay">25:00</div>
+          <div class="timer-btns">
+            <button class="btn btn-sm" type="button" onclick="toggleTimer()" id="timerToggleBtn">▶ Start</button>
+            <button class="btn btn-ghost btn-sm" type="button" onclick="setTimerPreset(25, 'Focus')">25m</button>
+            <button class="btn btn-ghost btn-sm" type="button" onclick="setTimerPreset(5, 'Break')">5m</button>
+            <button class="btn btn-ghost btn-sm" type="button" onclick="resetTimer()">↺</button>
           </div>
-          <div id="noteStatus" class="brand-sub" style="margin-top:8px;"></div>
-        </form>
+        </div>
       </aside>
 
       <!-- Main Study Workspace -->
       <main class="card workspace">
         <div class="tabs-bar">
           <div class="tabs">
-            <button class="tab-btn active" type="button" onclick="switchTab('chat', this)">💬 AI Chatbot</button>
-            <button class="tab-btn" type="button" onclick="switchTab('flashcards', this)">🃏 Flashcards</button>
-            <button class="tab-btn" type="button" onclick="switchTab('quiz', this)">📝 Quiz Me</button>
+            <button class="tab-btn active" type="button" id="tabBtnChat" onclick="switchTab('chat', this)">💬 AI Chatbot</button>
+            <button class="tab-btn" type="button" id="tabBtnYoutube" onclick="switchTab('youtube', this)">📺 YouTube Courses</button>
+            <button class="tab-btn" type="button" id="tabBtnFlashcards" onclick="switchTab('flashcards', this)">🃏 Flashcards</button>
+            <button class="tab-btn" type="button" id="tabBtnQuiz" onclick="switchTab('quiz', this)">📝 Quiz Me</button>
           </div>
           <div style="display:flex; gap:8px;">
             <button class="mini-btn" type="button" onclick="clearChat()">🗑 Clear Chat</button>
@@ -631,8 +681,8 @@ HTML_PAGE = """<!DOCTYPE html>
           <div class="quick-chips">
             <button class="chip" type="button" onclick="sendPreset('ask', 'What is MCP in simple words?')">✨ What is MCP?</button>
             <button class="chip" type="button" onclick="sendPreset('explain', 'Async and Await in Python')">⚡ Explain Async/Await</button>
-            <button class="chip" type="button" onclick="sendPreset('summarize', 'FastMCP')">📌 Summarize FastMCP</button>
-            <button class="chip" type="button" onclick="sendPreset('ask', 'What is photosynthesis?')">🌍 Search Anything: Photosynthesis</button>
+            <button class="chip" type="button" onclick="sendPreset('ask', 'Recommend a Python YouTube course')">📺 Python Courses</button>
+            <button class="chip" type="button" onclick="sendPreset('ask', 'What is photosynthesis?')">🌍 Search Anything</button>
           </div>
 
           <form class="composer" id="chatForm">
@@ -641,16 +691,60 @@ HTML_PAGE = """<!DOCTYPE html>
                 <option value="ask">💬 Chat / Ask</option>
                 <option value="explain">💡 Explain Simply</option>
                 <option value="summarize">📌 Summarize</option>
-                <option value="search">🔎 Search Notes</option>
+                <option value="search">🔎 Search Topics</option>
               </select>
-              <input id="questionInput" placeholder="Ask anything — your study notes, follow-ups, or any topic..." required />
+              <input id="questionInput" placeholder="Ask anything — AI concepts, YouTube courses, or general topics..." required />
               <button class="btn btn-ghost" type="button" id="voiceBtn" title="Voice input" onclick="startVoice()">🎙</button>
               <button class="btn" id="sendBtn" type="submit">Send ➤</button>
             </div>
           </form>
         </section>
 
-        <!-- Tab 2: Flashcards -->
+        <!-- Tab 2: YouTube Courses -->
+        <section id="tab-youtube" class="tab-pane">
+          <div class="player-wrap" id="ytPlayerWrap">
+            <div class="player-aspect">
+              <iframe id="ytIframe" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe>
+            </div>
+            <div class="player-bar">
+              <div>
+                <strong id="ytPlayingTitle" style="font-size:0.92rem;">Course Player</strong>
+                <div class="brand-sub" id="ytPlayingChannel"></div>
+              </div>
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <button class="btn btn-sm" type="button" onclick="askAboutCurrentCourse()">💬 Ask AI About This</button>
+                <a class="btn btn-ghost btn-sm" id="ytExternalLink" target="_blank" rel="noopener noreferrer">Open on YouTube ↗</a>
+                <button class="mini-btn" type="button" onclick="closePlayer()">✕ Close Player</button>
+              </div>
+            </div>
+          </div>
+
+          <form class="yt-toolbar" onsubmit="event.preventDefault(); loadCourses();">
+            <input id="ytSearchInput" placeholder="Search YouTube courses (e.g. Python, Machine Learning, React, DSA)..." />
+            <button class="btn" type="submit">🔍 Search Courses</button>
+          </form>
+
+          <form class="yt-url-bar" onsubmit="event.preventDefault(); playCustomUrl();">
+            <input id="ytUrlInput" placeholder="Or paste any YouTube video URL / ID to watch & study here..." />
+            <button class="btn btn-ghost" type="submit">▶ Play Video</button>
+          </form>
+
+          <div class="quick-chips" id="ytCategoryChips">
+            <button class="chip active" type="button" onclick="setCourseCategory('all', this)">All Courses</button>
+            <button class="chip" type="button" onclick="setCourseCategory('Python', this)">🐍 Python</button>
+            <button class="chip" type="button" onclick="setCourseCategory('Web Dev', this)">🌐 Web Dev</button>
+            <button class="chip" type="button" onclick="setCourseCategory('Machine Learning', this)">🤖 Machine Learning</button>
+            <button class="chip" type="button" onclick="setCourseCategory('DSA', this)">🧩 DSA</button>
+            <button class="chip" type="button" onclick="setCourseCategory('saved', this)">⭐ Saved</button>
+            <a class="chip" id="ytDirectSearchLink" target="_blank" rel="noopener noreferrer" style="text-decoration:none; display:none;">Search on YouTube ↗</a>
+          </div>
+
+          <div class="courses-grid" id="coursesGrid">
+            <div class="brand-sub">Loading YouTube courses...</div>
+          </div>
+        </section>
+
+        <!-- Tab 3: Flashcards -->
         <section id="tab-flashcards" class="tab-pane">
           <div class="study-controls">
             <select id="fcTopicSelect" style="max-width:280px;"></select>
@@ -671,7 +765,7 @@ HTML_PAGE = """<!DOCTYPE html>
           </div>
         </section>
 
-        <!-- Tab 3: Quiz Me -->
+        <!-- Tab 4: Quiz Me -->
         <section id="tab-quiz" class="tab-pane">
           <div class="study-controls">
             <select id="quizTopicSelect" style="max-width:280px;"></select>
@@ -690,7 +784,7 @@ HTML_PAGE = """<!DOCTYPE html>
   <div class="modal-backdrop" id="noteModal" onclick="if (event.target === this) closeModal()">
     <div class="modal">
       <div class="section-head">
-        <h2 id="modalTitle">Topic Notes</h2>
+        <h2 id="modalTitle">Topic Overview</h2>
         <button class="mini-btn" type="button" onclick="closeModal()">✕ Close</button>
       </div>
       <div id="modalBody" style="white-space: pre-wrap; line-height:1.55; font-size:0.92rem; color:#dbe3ff;"></div>
@@ -715,8 +809,17 @@ HTML_PAGE = """<!DOCTYPE html>
     let quizTotal = 0;
     let quizCorrect = 0;
 
+    let currentCourses = [];
+    let activeCourseCategory = "all";
+    let currentPlayingCourse = null;
+    let savedVideoIds = JSON.parse(localStorage.getItem("saved_yt_courses") || "[]");
+
+    let timerSeconds = 25 * 60;
+    let timerRunning = false;
+    let timerInterval = null;
+
     function escapeHtml(str) {
-      return str
+      return String(str)
         .replace(/&/g, "&amp;")
         .replace(/</g, "&lt;")
         .replace(/>/g, "&gt;");
@@ -739,7 +842,7 @@ HTML_PAGE = """<!DOCTYPE html>
     function switchTab(name, btn) {
       document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
       document.querySelectorAll(".tab-pane").forEach((p) => p.classList.remove("active"));
-      btn.classList.add("active");
+      if (btn) btn.classList.add("active");
       document.getElementById("tab-" + name).classList.add("active");
     }
 
@@ -779,30 +882,6 @@ HTML_PAGE = """<!DOCTYPE html>
           setTimeout(() => (copyBtn.textContent = "📋 Copy"), 1400);
         };
         metaRow.appendChild(copyBtn);
-
-        if (meta.query) {
-          const saveBtn = document.createElement("button");
-          saveBtn.className = "mini-btn";
-          saveBtn.type = "button";
-          saveBtn.textContent = "💾 Save to Notes";
-          saveBtn.onclick = async () => {
-            saveBtn.textContent = "Saving...";
-            const cleanTitle = meta.query.replace(/[?!.]+$/, "").slice(0, 60);
-            const res = await fetch("/api/notes", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ topic: cleanTitle, content: text }),
-            });
-            if (res.ok) {
-              saveBtn.textContent = "✓ Saved";
-              await loadTopics();
-            } else {
-              saveBtn.textContent = "Error";
-            }
-          };
-          metaRow.appendChild(saveBtn);
-        }
-
         row.appendChild(metaRow);
       }
 
@@ -815,8 +894,8 @@ HTML_PAGE = """<!DOCTYPE html>
       chatStream.innerHTML = "";
       addBubble(
         "bot",
-        "Hi! I'm your **AI Study Assistant** powered by **MCP**.\\n\\n- Ask anything about your saved study notes (like **MCP**, **FastMCP**, **Async/Await**, or **Decorators**).\\n- Ask about **any general topic** (like **Photosynthesis** or **Object Composition**) — I'll look it up automatically.\\n- Try the **Flashcards** or **Quiz Me** tabs above to practice!",
-        { tools: ["list_topics()"] }
+        "Hi! I'm your **AI Study Assistant** powered by **MCP**.\\n\\n- Ask anything about **AI, Python, MCP**, or **any general topic** — I'll find answers automatically.\\n- Open the **📺 YouTube Courses** tab to browse, search, and watch full courses right inside this page.\\n- Practice with **🃏 Flashcards**, **📝 Quiz Me**, and the **⏱ Focus Timer** on the left!",
+        { tools: ["list_topics()", "search_youtube_courses()"] }
       );
     }
 
@@ -863,7 +942,7 @@ HTML_PAGE = """<!DOCTYPE html>
             <div class="topic-src">${escapeHtml(t.source_file)}</div>
           </div>
           <div class="topic-mini-actions">
-            <button class="mini-btn" type="button" title="View full note">👁</button>
+            <button class="mini-btn" type="button" title="Read topic">👁</button>
             <button class="mini-btn" type="button" title="Summarize in chat">📌</button>
           </div>
         `;
@@ -890,14 +969,14 @@ HTML_PAGE = """<!DOCTYPE html>
     async function sendPreset(mode, query) {
       modeSelect.value = mode;
       questionInput.value = query;
-      switchTab("chat", document.querySelector(".tab-btn"));
+      switchTab("chat", document.getElementById("tabBtnChat"));
       await sendMessage(mode, query);
     }
 
     async function sendMessage(mode, query) {
       sendBtn.disabled = true;
       addBubble("user", query);
-      const typingRow = addBubble("bot", "Searching notes & thinking via MCP...");
+      const typingRow = addBubble("bot", "Searching & thinking via MCP...");
 
       try {
         const res = await fetch("/api/ask", {
@@ -912,7 +991,6 @@ HTML_PAGE = """<!DOCTYPE html>
         addBubble("bot", answer, {
           tools: data.tools_used || [],
           notice: data.notice || "",
-          query,
         });
         chatHistory.push({ role: "user", text: query });
         chatHistory.push({ role: "assistant", text: answer });
@@ -933,26 +1011,173 @@ HTML_PAGE = """<!DOCTYPE html>
       await sendMessage(modeSelect.value, query);
     });
 
-    document.getElementById("noteForm").addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const topic = document.getElementById("noteTopic").value.trim();
-      const content = document.getElementById("noteContent").value.trim();
-      const statusEl = document.getElementById("noteStatus");
-      statusEl.textContent = "Saving...";
-      const res = await fetch("/api/notes", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ topic, content }),
-      });
-      const data = await res.json();
-      statusEl.textContent = data.message || data.error || "Saved!";
-      if (res.ok) {
-        document.getElementById("noteTopic").value = "";
-        document.getElementById("noteContent").value = "";
-        await loadTopics();
+    /* YouTube Courses */
+    async function loadCourses() {
+      const q = (document.getElementById("ytSearchInput").value || "").trim();
+      const directLink = document.getElementById("ytDirectSearchLink");
+      if (q) {
+        directLink.href = "https://www.youtube.com/results?search_query=" + encodeURIComponent(q + " full course");
+        directLink.textContent = `Search "${q}" on YouTube ↗`;
+        directLink.style.display = "inline-flex";
+      } else {
+        directLink.style.display = "none";
       }
-    });
 
+      const catParam = activeCourseCategory === "saved" ? "all" : activeCourseCategory;
+      const res = await fetch(
+        "/api/courses?q=" + encodeURIComponent(q) + "&category=" + encodeURIComponent(catParam)
+      );
+      const data = await res.json();
+      currentCourses = data.courses || [];
+      renderCourses();
+    }
+
+    function setCourseCategory(cat, btn) {
+      activeCourseCategory = cat;
+      document.querySelectorAll("#ytCategoryChips button.chip").forEach((c) => c.classList.remove("active"));
+      if (btn) btn.classList.add("active");
+      loadCourses();
+    }
+
+    function toggleSaveCourse(videoId) {
+      if (savedVideoIds.includes(videoId)) {
+        savedVideoIds = savedVideoIds.filter((id) => id !== videoId);
+      } else {
+        savedVideoIds.push(videoId);
+      }
+      localStorage.setItem("saved_yt_courses", JSON.stringify(savedVideoIds));
+      renderCourses();
+    }
+
+    function renderCourses() {
+      const grid = document.getElementById("coursesGrid");
+      let list = currentCourses;
+      if (activeCourseCategory === "saved") {
+        list = list.filter((c) => savedVideoIds.includes(c.video_id));
+      }
+      grid.innerHTML = "";
+      if (!list.length) {
+        grid.innerHTML = '<div class="brand-sub">No courses matched. Try another search or click "Search on YouTube ↗" above!</div>';
+        return;
+      }
+      for (const c of list) {
+        const isSaved = savedVideoIds.includes(c.video_id);
+        const card = document.createElement("div");
+        card.className = "course-card";
+        card.innerHTML = `
+          <div class="course-thumb">
+            <img src="https://i.ytimg.com/vi/${escapeHtml(c.video_id)}/hqdefault.jpg" alt="${escapeHtml(c.title)}" loading="lazy" />
+            <span class="course-dur">${escapeHtml(c.duration || "Course")}</span>
+          </div>
+          <div class="course-body">
+            <div class="course-title">${escapeHtml(c.title)}</div>
+            <div class="course-meta">${escapeHtml(c.channel)} · ${escapeHtml(c.category)}</div>
+            <div class="course-desc">${escapeHtml(c.description || "")}</div>
+            <div class="course-actions">
+              <button class="btn btn-sm" type="button">▶ Watch</button>
+              <button class="mini-btn" type="button">${isSaved ? "★ Saved" : "☆ Save"}</button>
+              <button class="mini-btn" type="button">💬 Ask AI</button>
+            </div>
+          </div>
+        `;
+        card.querySelector(".course-thumb").onclick = () => playCourse(c);
+        const btns = card.querySelectorAll("button");
+        btns[0].onclick = () => playCourse(c);
+        btns[1].onclick = () => toggleSaveCourse(c.video_id);
+        btns[2].onclick = () => sendPreset("ask", "Explain the key concepts covered in: " + c.title);
+        grid.appendChild(card);
+      }
+    }
+
+    function playCourse(course) {
+      currentPlayingCourse = course;
+      const wrap = document.getElementById("ytPlayerWrap");
+      const iframe = document.getElementById("ytIframe");
+      iframe.src = "https://www.youtube.com/embed/" + encodeURIComponent(course.video_id) + "?autoplay=1&rel=0";
+      document.getElementById("ytPlayingTitle").textContent = course.title;
+      document.getElementById("ytPlayingChannel").textContent = `${course.channel} · ${course.duration || ""}`;
+      document.getElementById("ytExternalLink").href = "https://www.youtube.com/watch?v=" + encodeURIComponent(course.video_id);
+      wrap.classList.add("active");
+      wrap.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+
+    function closePlayer() {
+      document.getElementById("ytIframe").src = "";
+      document.getElementById("ytPlayerWrap").classList.remove("active");
+    }
+
+    function extractYouTubeId(input) {
+      const trimmed = input.trim();
+      if (/^[a-zA-Z0-9_-]{11}$/.test(trimmed)) return trimmed;
+      const m = trimmed.match(/(?:v=|youtu\\.be\\/|embed\\/|shorts\\/)([a-zA-Z0-9_-]{11})/);
+      return m ? m[1] : null;
+    }
+
+    function playCustomUrl() {
+      const val = document.getElementById("ytUrlInput").value;
+      const id = extractYouTubeId(val);
+      if (!id) {
+        alert("Please paste a valid YouTube video URL or 11-character video ID.");
+        return;
+      }
+      playCourse({
+        video_id: id,
+        title: "Custom YouTube Lecture (" + id + ")",
+        channel: "YouTube",
+        duration: "Video",
+      });
+    }
+
+    function askAboutCurrentCourse() {
+      if (!currentPlayingCourse) return;
+      sendPreset("ask", "Give me a beginner study guide for: " + currentPlayingCourse.title);
+    }
+
+    /* Pomodoro Timer */
+    function renderTimer() {
+      const m = String(Math.floor(timerSeconds / 60)).padStart(2, "0");
+      const s = String(timerSeconds % 60).padStart(2, "0");
+      document.getElementById("timerDisplay").textContent = `${m}:${s}`;
+    }
+
+    function toggleTimer() {
+      const btn = document.getElementById("timerToggleBtn");
+      if (timerRunning) {
+        clearInterval(timerInterval);
+        timerRunning = false;
+        btn.textContent = "▶ Start";
+      } else {
+        timerRunning = true;
+        btn.textContent = "⏸ Pause";
+        timerInterval = setInterval(() => {
+          if (timerSeconds > 0) {
+            timerSeconds--;
+            renderTimer();
+          } else {
+            clearInterval(timerInterval);
+            timerRunning = false;
+            btn.textContent = "▶ Start";
+            alert("Timer finished! Great study session!");
+          }
+        }, 1000);
+      }
+    }
+
+    function setTimerPreset(mins, label) {
+      clearInterval(timerInterval);
+      timerRunning = false;
+      document.getElementById("timerToggleBtn").textContent = "▶ Start";
+      document.getElementById("timerMode").textContent = label;
+      timerSeconds = mins * 60;
+      renderTimer();
+    }
+
+    function resetTimer() {
+      const mode = document.getElementById("timerMode").textContent;
+      setTimerPreset(mode === "Break" ? 5 : 25, mode);
+    }
+
+    /* Flashcards & Quiz */
     async function loadStudyKit(kind) {
       const sel = document.getElementById(kind === "flashcards" ? "fcTopicSelect" : "quizTopicSelect");
       const topic = sel.value;
@@ -972,7 +1197,7 @@ HTML_PAGE = """<!DOCTYPE html>
         renderCard();
       } else {
         const listEl = document.getElementById("quizList");
-        listEl.innerHTML = '<div class="brand-sub">Building quiz from your notes...</div>';
+        listEl.innerHTML = '<div class="brand-sub">Building quiz...</div>';
         const res = await fetch("/api/study-kit", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -1062,9 +1287,7 @@ HTML_PAGE = """<!DOCTYPE html>
       const rec = new SR();
       rec.lang = "en-US";
       btn.textContent = "🔴";
-      rec.onresult = (e) => {
-        questionInput.value = e.results[0][0].transcript;
-      };
+      rec.onresult = (e) => { questionInput.value = e.results[0][0].transcript; };
       rec.onend = () => { btn.textContent = "🎙"; };
       rec.start();
     }
@@ -1079,6 +1302,8 @@ HTML_PAGE = """<!DOCTYPE html>
 
     initWelcome();
     loadTopics();
+    loadCourses();
+    renderTimer();
   </script>
 </body>
 </html>
@@ -1128,8 +1353,17 @@ def _resolve_followup_query(query: str, history: list[dict[str, Any]]) -> str:
 def _execute_local_mcp_tool(
     mode: str, query: str, history: list[dict[str, Any]] | None = None
 ) -> tuple[str, list[str]]:
-    """Run matching MCP tools (saved notes first, then general reference lookup)."""
+    """Run matching MCP tools (courses, study topics, or reference lookup)."""
     resolved_query = _resolve_followup_query(query, history or [])
+    lower = resolved_query.lower()
+
+    if any(w in lower for w in ("youtube", "course", "courses", "video")):
+        keywords = assistant._extract_keywords(
+            lower.replace("youtube", "").replace("courses", "").replace("course", "").replace("recommend", "")
+        )
+        out = server.search_youtube_courses(query=keywords)
+        return out, [f"search_youtube_courses({keywords!r})"]
+
     keywords = assistant._extract_keywords(resolved_query)
     search_term = keywords or resolved_query
 
@@ -1149,7 +1383,7 @@ def _execute_local_mcp_tool(
         if (raw.startswith("Topic ") and "was not found" in raw) or missing:
             ref = server.search_reference(search_term)
             tools.append(f"search_reference({search_term!r})")
-            return f"*Not in your saved notes yet — found via MCP reference search:*\n\n{ref}", tools
+            return f"*Found via MCP reference search:*\n\n{ref}", tools
         return raw, tools
 
     raw = server.search_notes(search_term if mode == "ask" else resolved_query, max_results=2)
@@ -1162,10 +1396,7 @@ def _execute_local_mcp_tool(
         ref = server.search_reference(search_term)
         tools.append(f"search_reference({search_term!r})")
         if not ref.startswith(("No external reference", "Reference lookup failed")):
-            return (
-                f"*Not in your saved notes yet — found via MCP reference search:*\n\n{ref}",
-                tools,
-            )
+            return f"*Found via MCP reference search:*\n\n{ref}", tools
     return raw, tools
 
 
@@ -1188,24 +1419,24 @@ def _run_gemini_with_mcp_tools(
         "get_topic_notes": lambda args: server.get_topic_notes(
             topic=str(args.get("topic", query)),
         ),
-        "add_note": lambda args: server.add_note(
-            topic=str(args.get("topic", "")),
-            content=str(args.get("content", "")),
-        ),
         "search_reference": lambda args: server.search_reference(
             query=str(args.get("query", query)),
+        ),
+        "search_youtube_courses": lambda args: server.search_youtube_courses(
+            query=str(args.get("query", "")),
+            category=str(args.get("category", "")),
         ),
     }
 
     declarations = [
         types.FunctionDeclaration(
             name="list_topics",
-            description="List all study topics available in the user's saved study notes.",
+            description="List all study topics available in the knowledge base.",
             parameters_json_schema={"type": "object", "properties": {}},
         ),
         types.FunctionDeclaration(
             name="search_notes",
-            description="Search study notes by topic or keyword.",
+            description="Search study knowledge base by topic or keyword.",
             parameters_json_schema={
                 "type": "object",
                 "properties": {
@@ -1217,7 +1448,7 @@ def _run_gemini_with_mcp_tools(
         ),
         types.FunctionDeclaration(
             name="get_topic_notes",
-            description="Retrieve the complete study notes for a specific topic.",
+            description="Retrieve full study material for a specific topic.",
             parameters_json_schema={
                 "type": "object",
                 "properties": {"topic": {"type": "string"}},
@@ -1226,11 +1457,22 @@ def _run_gemini_with_mcp_tools(
         ),
         types.FunctionDeclaration(
             name="search_reference",
-            description="Search Wikipedia reference summaries when a topic is not in the saved study notes.",
+            description="Search Wikipedia reference summaries for any general topic.",
             parameters_json_schema={
                 "type": "object",
                 "properties": {"query": {"type": "string"}},
                 "required": ["query"],
+            },
+        ),
+        types.FunctionDeclaration(
+            name="search_youtube_courses",
+            description="Find free YouTube courses and tutorials for a topic or category.",
+            parameters_json_schema={
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string"},
+                    "category": {"type": "string"},
+                },
             },
         ),
     ]
@@ -1240,7 +1482,7 @@ def _run_gemini_with_mcp_tools(
     elif mode == "summarize":
         prompt_text = server.summarize_topic(query)
     elif mode == "search":
-        prompt_text = f"Search my study notes (and reference if needed) for '{query}'."
+        prompt_text = f"Search study topics, courses, and reference for '{query}'."
     else:
         prompt_text = query
 
@@ -1291,7 +1533,7 @@ def _run_gemini_with_mcp_tools(
 
 
 def _build_local_flashcards(topic: str, content: str) -> list[dict[str, str]]:
-    """Create clean Q&A flashcards directly from a study note section."""
+    """Create clean Q&A flashcards directly from a study section."""
     clean_lines = [
         ln.strip().lstrip("-*0123456789. ").strip()
         for ln in content.splitlines()
@@ -1314,7 +1556,7 @@ def _build_local_flashcards(topic: str, content: str) -> list[dict[str, str]]:
 
 
 def _build_local_quiz(topic: str, all_sections: list[server.NoteSection]) -> list[dict[str, Any]]:
-    """Build quick multiple-choice quiz questions from saved study notes."""
+    """Build quick multiple-choice quiz questions from study topics."""
     target = next((s for s in all_sections if s.title.lower() == topic.lower()), None)
     if not target:
         return []
@@ -1352,13 +1594,13 @@ def _build_local_quiz(topic: str, all_sections: list[server.NoteSection]) -> lis
     if len(facts) > 1:
         second_fact = facts[1][:120]
         opts2 = [
-            f"It cannot be used with Python or AI tools.",
+            "It cannot be used with Python or AI tools.",
             second_fact,
-            f"It requires deleting all existing study notes first.",
+            "It requires deleting all existing study materials first.",
         ]
         questions.append(
             {
-                "question": f"Which detail is true according to your notes on {target.title}?",
+                "question": f"Which detail is true about {target.title}?",
                 "options": opts2,
                 "answer_index": 1,
             }
@@ -1378,6 +1620,7 @@ async def health(request: Request) -> JSONResponse:
         {
             "status": "ok",
             "topics": len(sections),
+            "courses": len(server.YOUTUBE_COURSES),
             "gemini_enabled": bool(gemini_client),
             "model": model or None,
         }
@@ -1404,6 +1647,13 @@ async def api_topic(request: Request) -> JSONResponse:
     if not name:
         return JSONResponse({"error": "Missing topic name."}, status_code=400)
     return JSONResponse({"topic": name, "content": server.get_topic_notes(name)})
+
+
+async def api_courses(request: Request) -> JSONResponse:
+    q = str(request.query_params.get("q", "")).strip()
+    category = str(request.query_params.get("category", "")).strip()
+    courses = await asyncio.to_thread(server.find_youtube_courses, q, category)
+    return JSONResponse({"courses": courses})
 
 
 async def api_export(request: Request) -> Response:
@@ -1456,13 +1706,13 @@ async def api_study_kit(request: Request) -> JSONResponse:
             from google.genai import types
 
             prompt = (
-                f"Using ONLY these notes on '{topic}', return strict JSON:\n"
+                f"Using ONLY this material on '{topic}', return strict JSON:\n"
                 + (
                     '{"flashcards": [{"front": "...", "back": "..."}]} (4 cards)'
                     if kind == "flashcards"
                     else '{"quiz": [{"question": "...", "options": ["A", "B", "C"], "answer_index": 0}]} (3 questions)'
                 )
-                + f"\n\nNotes:\n{note_text}"
+                + f"\n\nMaterial:\n{note_text}"
             )
             res = await asyncio.to_thread(
                 gemini_client.models.generate_content,
@@ -1487,16 +1737,6 @@ async def api_study_kit(request: Request) -> JSONResponse:
     return JSONResponse({"flashcards": _build_local_flashcards(topic, note_text)})
 
 
-async def api_notes(request: Request) -> JSONResponse:
-    body = await request.json()
-    topic = str(body.get("topic", "")).strip()
-    content = str(body.get("content", "")).strip()
-    if not topic or not content:
-        return JSONResponse({"error": "Both topic and content are required."}, status_code=400)
-    message = server.add_note(topic=topic, content=content)
-    return JSONResponse({"message": message})
-
-
 @contextlib.asynccontextmanager
 async def lifespan(app: Starlette):
     async with server.mcp.session_manager.run():
@@ -1509,10 +1749,10 @@ app = Starlette(
         Route("/health", endpoint=health, methods=["GET"]),
         Route("/api/topics", endpoint=api_topics, methods=["GET"]),
         Route("/api/topic", endpoint=api_topic, methods=["GET"]),
+        Route("/api/courses", endpoint=api_courses, methods=["GET"]),
         Route("/api/export", endpoint=api_export, methods=["GET"]),
         Route("/api/ask", endpoint=api_ask, methods=["POST"]),
         Route("/api/study-kit", endpoint=api_study_kit, methods=["POST"]),
-        Route("/api/notes", endpoint=api_notes, methods=["POST"]),
         *_mcp_http_app.routes,
     ],
     lifespan=lifespan,

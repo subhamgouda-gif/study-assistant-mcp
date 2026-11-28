@@ -179,6 +179,20 @@ def test_web_app_endpoints(temp_notes: Path) -> None:
         assert quiz_res.status_code == 200
         assert len(quiz_res.json()["quiz"]) >= 1
 
+        courses_res = client.get("/api/courses", params={"category": "Python"})
+        assert courses_res.status_code == 200
+        assert any("Python" in c["title"] for c in courses_res.json()["courses"])
+
+        yt_chat = client.post(
+            "/api/ask",
+            json={"mode": "ask", "query": "Recommend a Python YouTube course"},
+        )
+        assert yt_chat.status_code == 200
+        assert "youtube.com/watch?v=" in yt_chat.json()["answer"]
+
+        assert "Add Study Note" not in home.text
+        assert "YouTube Courses" in home.text
+
         mcp_res = client.post(
             "/mcp",
             headers={

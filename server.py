@@ -7,6 +7,7 @@ client (Gemini CLI assistant, Cursor, Claude Desktop, etc.) using FastMCP.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from dataclasses import dataclass
@@ -374,6 +375,180 @@ def search_reference(query: str) -> str:
             return f"## {top_title}\n(Source: Wikipedia — {page_url})\n\n{extract}"
     except Exception as exc:
         return f"Reference lookup failed for '{cleaned}': {exc}"
+
+
+YOUTUBE_COURSES: list[dict[str, str]] = [
+    {
+        "video_id": "rfscVS0vtbw",
+        "title": "Learn Python - Full Course for Beginners",
+        "channel": "freeCodeCamp.org",
+        "category": "Python",
+        "duration": "4h 26m",
+        "description": "Complete beginner-friendly Python programming course covering variables, functions, OOP, and files.",
+    },
+    {
+        "video_id": "nLRL_NcnK-4",
+        "title": "Python for Beginners – Full Course",
+        "channel": "freeCodeCamp.org",
+        "category": "Python",
+        "duration": "4h 40m",
+        "description": "Hands-on Python tutorial building Rock Paper Scissors and Blackjack projects from scratch.",
+    },
+    {
+        "video_id": "HGTJBPNC-Gw",
+        "title": "Learn HTML & CSS – Full Course for Beginners",
+        "channel": "freeCodeCamp.org",
+        "category": "Web Dev",
+        "duration": "11h 00m",
+        "description": "Master modern HTML5 and CSS3 layouts, Flexbox, Grid, and responsive web design.",
+    },
+    {
+        "video_id": "jS4aFq5-91M",
+        "title": "JavaScript Programming - Full Course",
+        "channel": "freeCodeCamp.org",
+        "category": "Web Dev",
+        "duration": "7h 44m",
+        "description": "Learn JavaScript fundamentals by building interactive browser apps step by step.",
+    },
+    {
+        "video_id": "bMknfKXIFA8",
+        "title": "React Course - Beginner's Tutorial",
+        "channel": "freeCodeCamp.org",
+        "category": "Web Dev",
+        "duration": "11h 55m",
+        "description": "Build modern React interfaces using components, props, state, and hooks.",
+    },
+    {
+        "video_id": "i_LwzRVP7bg",
+        "title": "Machine Learning for Everybody – Full Course",
+        "channel": "freeCodeCamp.org",
+        "category": "Machine Learning",
+        "duration": "3h 53m",
+        "description": "Beginner introduction to supervised/unsupervised ML, KNN, SVM, neural networks, and TensorFlow.",
+    },
+    {
+        "video_id": "7eh4d6sabA0",
+        "title": "Learn Machine Learning – Full Comprehensive Course",
+        "channel": "freeCodeCamp.org",
+        "category": "Machine Learning",
+        "duration": "3h 10m",
+        "description": "Core ML theory, regression, classification, evaluation metrics, and an end-to-end Python project.",
+    },
+    {
+        "video_id": "NWONeJKn6kc",
+        "title": "Free 10-Hour Machine Learning Course",
+        "channel": "freeCodeCamp.org",
+        "category": "Machine Learning",
+        "duration": "9h 52m",
+        "description": "Deep dive into linear/logistic regression, gradient descent, PCA, and regularization.",
+    },
+    {
+        "video_id": "RBSGKlAvoiM",
+        "title": "Data Structures Easy to Advanced Course",
+        "channel": "freeCodeCamp.org",
+        "category": "DSA",
+        "duration": "8h 03m",
+        "description": "Big-O notation, arrays, linked lists, stacks, queues, trees, and hash tables with animations.",
+    },
+    {
+        "video_id": "8hly31xKli0",
+        "title": "Algorithms and Data Structures Tutorial - Full Course",
+        "channel": "freeCodeCamp.org",
+        "category": "DSA",
+        "duration": "5h 22m",
+        "description": "Foundational algorithms, binary search, merge sort, quicksort, and complexity analysis.",
+    },
+]
+
+
+def find_youtube_courses(query: str = "", category: str = "") -> list[dict[str, str]]:
+    """Return matching curated + live YouTube courses for a query/category."""
+    q = query.strip()
+    cat = category.strip().lower()
+
+    results: list[dict[str, str]] = []
+    seen_ids: set[str] = set()
+
+    # 1. Match curated verified courses first
+    q_tokens = _tokenize(q)
+    for course in YOUTUBE_COURSES:
+        if cat and cat != "all" and course["category"].lower() != cat:
+            continue
+        haystack = f"{course['title']} {course['category']} {course['description']}".lower()
+        if not q_tokens or any(tok in haystack for tok in q_tokens):
+            results.append(dict(course))
+            seen_ids.add(course["video_id"])
+
+    # 2. If user searched something specific, also try live YouTube search (fast 4s timeout)
+    if q:
+        try:
+            search_q = f"{q} full course" if "course" not in q.lower() and "tutorial" not in q.lower() else q
+            with httpx.Client(
+                timeout=4.0,
+                headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
+            ) as client:
+                resp = client.get("https://www.youtube.com/results", params={"search_query": search_q})
+                if resp.status_code == 200:
+                    match = re.search(r"var ytInitialData = (\{.*?\});</script>", resp.text)
+                    if match:
+                        data = json.loads(match.group(1))
+                        sections = (
+                            data.get("contents", {})
+                            .get("twoColumnSearchResultsRenderer", {})
+                            .get("primaryContents", {})
+                            .get("sectionListRenderer", {})
+                            .get("contents", [])
+                        )
+                        for sec in sections:
+                            items = sec.get("itemSectionRenderer", {}).get("contents", [])
+                            for item in items:
+                                v = item.get("videoRenderer")
+                                if not v:
+                                    continue
+                                vid = v.get("videoId", "")
+                                if not vid or vid in seen_ids:
+                                    continue
+                                title = v.get("title", {}).get("runs", [{}])[0].get("text", "")
+                                channel = v.get("ownerText", {}).get("runs", [{}])[0].get("text", "YouTube")
+                                duration = v.get("lengthText", {}).get("simpleText", "Video")
+                                if title:
+                                    results.append(
+                                        {
+                                            "video_id": vid,
+                                            "title": title,
+                                            "channel": channel,
+                                            "category": "YouTube Live",
+                                            "duration": duration,
+                                            "description": f"Found via live YouTube search for '{q}'.",
+                                        }
+                                    )
+                                    seen_ids.add(vid)
+                                if len(results) >= 12:
+                                    break
+        except Exception:
+            pass
+
+    return results
+
+
+@mcp.tool()
+def search_youtube_courses(query: str = "", category: str = "") -> str:
+    """
+    Find free YouTube courses and tutorials for a study topic.
+
+    Args:
+        query: Topic or keyword (e.g. "Python", "Machine Learning", "React", "DSA").
+        category: Optional category filter ("Python", "Web Dev", "Machine Learning", "DSA").
+    """
+    courses = find_youtube_courses(query=query, category=category)
+    if not courses:
+        return f"No courses matched '{query}'. Try searching on YouTube directly."
+    lines = ["Recommended YouTube Courses:"]
+    for c in courses[:8]:
+        lines.append(
+            f"- {c['title']} ({c['duration']}, {c['channel']}) — https://www.youtube.com/watch?v={c['video_id']}"
+        )
+    return "\n".join(lines)
 
 
 @mcp.resource("notes://topics")
