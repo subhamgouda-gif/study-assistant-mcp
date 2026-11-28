@@ -372,11 +372,20 @@ def _get_gemini_settings() -> tuple[Any | None, str]:
     client = genai.Client(
         api_key=api_key,
         http_options=types.HttpOptions(
-            timeout=25000,
-            retry_options=types.HttpRetryOptions(attempts=1),
+            timeout=20000,
+            retry_options=types.HttpRetryOptions(attempts=2, initial_delay=0.5),
         ),
     )
     return client, model
+
+
+def _friendly_gemini_error(exc: Exception) -> str:
+    msg = str(exc)
+    if "503" in msg or "UNAVAILABLE" in msg:
+        return "Gemini is temporarily busy (503). Showing matching study notes via MCP instead:"
+    if "429" in msg or "RESOURCE_EXHAUSTED" in msg:
+        return "Gemini rate limit reached (429). Showing matching study notes via MCP instead:"
+    return f"Gemini unavailable ({type(exc).__name__}). Showing matching study notes via MCP instead:"
 
 
 def _execute_local_mcp_tool(mode: str, query: str) -> tuple[str, list[str]]:
@@ -392,6 +401,16 @@ def _execute_local_mcp_tool(mode: str, query: str) -> tuple[str, list[str]]:
         raw = server.search_notes(query)
         return raw, [f"search_notes({query!r})"]
     raw = server.search_notes(keywords or query, max_results=2)
+    missing = [
+        tok for tok in server._tokenize(keywords)
+        if len(tok) > 2 and tok not in raw.lower()
+    ]
+    if missing and not raw.startswith("No notes matched"):
+        raw = (
+            f"Note: '{', '.join(missing)}' was not found in your saved study notes. "
+            f"You can add it using 'Add Study Note' on the left.\n\n"
+            f"Closest related notes:\n\n{raw}"
+        )
     return raw, [f"search_notes({keywords or query!r})"]
 
 
@@ -545,7 +564,7 @@ async def api_ask(request: Request) -> JSONResponse:
         except Exception as exc:
             print(f"[Gemini error] {type(exc).__name__}: {exc}", flush=True)
             answer, tools_used = _execute_local_mcp_tool(mode, query)
-            answer = f"(Gemini API fallback: {exc})\n\n{answer}"
+            answer = f"[{_friendly_gemini_error(exc)}]\n\n{answer}"
     else:
         answer, tools_used = _execute_local_mcp_tool(mode, query)
 
