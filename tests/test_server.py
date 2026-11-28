@@ -146,6 +146,39 @@ def test_web_app_endpoints(temp_notes: Path) -> None:
         assert ask.status_code == 200
         assert "open protocol" in ask.json()["answer"]
 
+        followup = client.post(
+            "/api/ask",
+            json={
+                "mode": "summarize",
+                "query": "summarize it",
+                "history": [{"role": "user", "text": "What is MCP?"}],
+            },
+        )
+        assert followup.status_code == 200
+        assert "Summary from your study notes" in followup.json()["answer"]
+
+        topic_res = client.get("/api/topic", params={"name": "Python Decorators"})
+        assert topic_res.status_code == 200
+        assert "wraps a function" in topic_res.json()["content"]
+
+        export_res = client.get("/api/export")
+        assert export_res.status_code == 200
+        assert "# Model Context Protocol (MCP)" in export_res.text
+
+        fc_res = client.post(
+            "/api/study-kit",
+            json={"topic": "Model Context Protocol (MCP)", "kind": "flashcards"},
+        )
+        assert fc_res.status_code == 200
+        assert len(fc_res.json()["flashcards"]) >= 1
+
+        quiz_res = client.post(
+            "/api/study-kit",
+            json={"topic": "Model Context Protocol (MCP)", "kind": "quiz"},
+        )
+        assert quiz_res.status_code == 200
+        assert len(quiz_res.json()["quiz"]) >= 1
+
         mcp_res = client.post(
             "/mcp",
             headers={
