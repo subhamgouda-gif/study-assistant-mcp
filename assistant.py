@@ -220,9 +220,17 @@ def _get_gemini_client(force_local: bool) -> tuple[Any | None, str]:
         return None, ""
 
     from google import genai
+    from google.genai import types
 
     model = os.environ.get("GEMINI_MODEL", "gemini-3.8-flash").strip()
-    return genai.Client(api_key=api_key), model
+    client = genai.Client(
+        api_key=api_key,
+        http_options=types.HttpOptions(
+            timeout=15000,
+            retry_options=types.HttpRetryOptions(attempts=1),
+        ),
+    )
+    return client, model
 
 
 def _print_help() -> None:

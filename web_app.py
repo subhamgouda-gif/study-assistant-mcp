@@ -366,9 +366,17 @@ def _get_gemini_settings() -> tuple[Any | None, str]:
     if not api_key or api_key in {"your_gemini_api_key_here", "MY_GEMINI_API_KEY"}:
         return None, ""
     from google import genai
+    from google.genai import types
 
     model = os.environ.get("GEMINI_MODEL", "gemini-3.8-flash").strip()
-    return genai.Client(api_key=api_key), model
+    client = genai.Client(
+        api_key=api_key,
+        http_options=types.HttpOptions(
+            timeout=15000,
+            retry_options=types.HttpRetryOptions(attempts=1),
+        ),
+    )
+    return client, model
 
 
 def _execute_local_mcp_tool(mode: str, query: str) -> tuple[str, list[str]]:
@@ -534,6 +542,7 @@ async def api_ask(request: Request) -> JSONResponse:
                 _run_gemini_with_mcp_tools, gemini_client, model, mode, query
             )
         except Exception as exc:
+            print(f"[Gemini error] {type(exc).__name__}: {exc}", flush=True)
             answer, tools_used = _execute_local_mcp_tool(mode, query)
             answer = f"(Gemini API fallback: {exc})\n\n{answer}"
     else:
